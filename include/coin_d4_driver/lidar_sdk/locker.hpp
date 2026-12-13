@@ -21,6 +21,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <errno.h>
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
 
 
 class Locker
@@ -66,6 +69,26 @@ public:
         wait_time.tv_nsec -= 1000000000;
       }
 
+#ifdef __APPLE__
+      // macOS has no pthread_mutex_timedlock: poll trylock until the deadline.
+      while (true) {
+        int r = pthread_mutex_trylock(&_lock);
+        if (r == 0) {
+          return LOCK_OK;
+        }
+        if (r != EBUSY) {
+          break;
+        }
+        timeval cur;
+        gettimeofday(&cur, NULL);
+        if (cur.tv_sec > wait_time.tv_sec ||
+          (cur.tv_sec == wait_time.tv_sec && cur.tv_usec * 1000 >= wait_time.tv_nsec))
+        {
+          return LOCK_TIMEOUT;
+        }
+        usleep(1000);
+      }
+#else
       switch (pthread_mutex_timedlock(&_lock, &wait_time)) {
         case 0:
           return LOCK_OK;
@@ -73,6 +96,7 @@ public:
         case ETIMEDOUT:
           return LOCK_TIMEOUT;
       }
+#endif
     }
 
     return LOCK_FAILED;
@@ -123,7 +147,10 @@ public:
       fflush(stderr);
     }
 
+#ifndef __APPLE__
+    // macOS has no pthread_condattr_setclock; wait() uses a relative timeout there instead.
     ret = pthread_condattr_setclock(&_cond_cattr, CLOCK_MONOTONIC);
+#endif
     pthread_mutex_init(&_cond_locker, NULL);
     ret = pthread_cond_init(&_cond_var, &_cond_cattr);
   }
@@ -160,6 +187,13 @@ public:
       if (timeout == 0xFFFFFFFF) {
         pthread_cond_wait(&_cond_var, &_cond_locker);
       } else {
+#ifdef __APPLE__
+        struct timespec rel_time;
+        rel_time.tv_sec = timeout / 1000;
+        rel_time.tv_nsec = (timeout % 1000) * 1000000ULL;
+
+        switch (pthread_cond_timedwait_relative_np(&_cond_var, &_cond_locker, &rel_time)) {
+#else
         struct timespec wait_time;
         clock_gettime(CLOCK_MONOTONIC, &wait_time);
 
@@ -172,6 +206,7 @@ public:
         }
 
         switch (pthread_cond_timedwait(&_cond_var, &_cond_locker, &wait_time)) {
+#endif
           case 0:
             // signalled
             break;
