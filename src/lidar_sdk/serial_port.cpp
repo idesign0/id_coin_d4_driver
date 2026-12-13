@@ -22,7 +22,16 @@
 #include <time.h>
 
 #include <sys/select.h>
+#ifdef __linux__
 #include <linux/serial.h>
+#endif
+#ifdef __APPLE__
+#include <IOKit/serial/ioss.h>
+// TIOCINQ is the Linux name for FIONREAD (bytes waiting in the input queue).
+#ifndef TIOCINQ
+#define TIOCINQ FIONREAD
+#endif
+#endif
 #include <sys/ioctl.h>
 
 #include "coin_d4_driver/lidar_sdk/serial_port.hpp"
@@ -538,6 +547,15 @@ void SerialPort::set_flowcontrol(termios * tio, flowcontrol_t flowcontrol)
 
 bool SerialPort::setCustomBaudRate(uint64_t baudrate)
 {
+#ifdef __APPLE__
+  // macOS has no termios2/TCSETS2; IOSSIOSPEED sets an arbitrary baud rate on the open fd.
+  tcflush(fd_, TCIFLUSH);
+  if (fcntl(fd_, F_SETFL, FNDELAY)) {
+    return false;
+  }
+  speed_t speed = static_cast<speed_t>(baudrate);
+  return ::ioctl(fd_, IOSSIOSPEED, &speed) != -1;
+#else
   struct termios2 tio2;
 
   if (::ioctl(fd_, TCGETS2, &tio2) != -1) {
@@ -559,6 +577,7 @@ bool SerialPort::setCustomBaudRate(uint64_t baudrate)
   }
 
   return false;
+#endif
 }
 
 bool SerialPort::setBaudrate(uint64_t baudrate)
